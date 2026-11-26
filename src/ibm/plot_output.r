@@ -1,4 +1,6 @@
 #!/usr/bin/env Rscript
+## Updated script to separate plots (so one variable per plot) and add plots for n_death_predator and n_death_damage
+
 
 suppressPackageStartupMessages(library("tidyverse", warn.conflicts=F))
 suppressPackageStartupMessages(library("jsonlite", warn.conflicts=F))
@@ -55,7 +57,19 @@ jsonstuff <- '[
         "yvar" : "mean_removal"
     },{
         "xvar" : "time",
-        "yvar" : ["mean_damage","mean_stress_hormone","mean_group_V"]
+        "yvar" : "mean_damage"
+    },{
+        "xvar" : "time",
+        "yvar" : "mean_stress_hormone"
+    },{
+        "xvar" : "time",
+        "yvar" : "mean_group_V"
+    },{
+        "xvar" : "time",
+        "yvar" : "n_death_damage"
+    },{
+        "xvar" : "time",
+        "yvar" : "n_death_predator"
     }]
 '
 if (!exists("file.name"))
@@ -172,6 +186,7 @@ for (plot_struct_idx in 1:plot.structure.l)
 # ok now add a file that simulates a stress response
 tmax_iter <- 500
 t_stressor <- 250
+tmax_stress_influx <- 5
 
 data_stress <- data.frame(
         t = seq(0,tmax_iter),
