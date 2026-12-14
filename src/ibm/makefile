@@ -1,12 +1,11 @@
-# make the executable
-EXE=stress_social.exe
-CPP=stress_social.cpp main.cpp individual.cpp patch.cpp
-HPP=stress_social.hpp parameters.hpp individual.hpp patch.hpp
-CXX=g++
-CXXFLAGS=-Wall -std=c++20 -O3
+stress.exe: stress.cpp
+	g++ -Wall -O3 -std=c++17 -o stress.exe stress.cpp 
 
-$(EXE) : $(CPP) $(HPP)
-	$(CXX) $(CXXFLAGS) -o $(EXE) $(CPP) 
 
-clean :
-	rm -rf $(EXE)
+clean:
+	rm -rf stress.exe
+
+
+cleanall:
+	rm -rf stress.exe
+	rm -rf sim_stress.*
