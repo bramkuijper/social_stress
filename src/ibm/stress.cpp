@@ -1,5 +1,5 @@
-// the evolution of the stress response in a fluctuating envt
-// Bram Kuijper
+// Social Stress - how does sociality (inferred from a model of vigilance) affect the stress response?
+// Emily Gilford & Bram Kuijper
 // Build portability fixes: qualified library names with std:: 
 
 // important libraries
@@ -33,6 +33,11 @@ int NumGen = 1000;
 
 // population size
 const int Npop = 5000;
+
+// Individuals are stored in consecutive groups of this size
+int group_size = 1;
+int npatches = Npop;
+double p_mig = 0.1;
 
 // number of generations to skip when outputting data
 const int skip = 500;
@@ -111,6 +116,20 @@ double damage_clearance = 1.0; // strength of damage feedback
 double u = 1.0; // how much damage each new load of hormone causes
 int tmax_stress_influx = 5; // the maximum duration post stressor that a stress influx takes
 
+// Addition of vigilance
+bool vigilance_enabled = false; // master switch to turn vigilance on (TRUE)/off (FALSE)
+
+double init_v = 0.0; // initial baseline vigilance
+double mu_v = 0.0; // mutation rate of vigilance alleles
+double sdmu_v = 0.0; // mutation step size
+
+double init_vigilance_influx = 0.0; // initial strength of V -> hormone link
+double mu_vigilance_influx = 0.0;
+double sdmu_vigilance_influx = 0.0;
+
+double mv = 1.0; // mortality cost: mort_background + mv * v
+double fecundity_power = 1.0; // fecundity cost: 1 - v^fecundity_power
+
 
 // parameters for input/output of pop to text file; they are read from the
 // command line
@@ -147,6 +166,17 @@ struct Individual
 
     // starting hormone level
     double hstart[2];
+    
+    // Vigilance: baseline vigilance alleles
+    double v[2];
+    
+    // Vigilance: strength of hormone influx in response to group vigilance (V)
+    double vigilance_influx[2];
+    
+    // Vigilance: group vigilance experienced at the last predator visit
+    // with group size 1: own vigilance if predator present, else 0
+    /// Used in the hormone update of the next timestep
+    double V;
 
     // control
     double hx;
@@ -175,6 +205,13 @@ std::vector<double> fecundity(Npop);
 // initialize simulations from command line arguments
 void init_arguments(int argc, char *argv[])
 {
+    if (argc != 50)
+    {
+        std::cerr << "Expected the existing arguments, 9 vigilance arguments, "
+                  << "group_size and p_mig\n";
+        exit(1);
+    }
+    
     mu_clearance = atof(argv[1]);
     mu_stress_influx  = atof(argv[2]);
     mu_h1_S  = atof(argv[3]);
@@ -220,6 +257,44 @@ void init_arguments(int argc, char *argv[])
     tmax_stress_influx = atoi(argv[36]);
     ioind = atoi(argv[37]);
     base_name = argv[38];
+    
+    // Vigilance additions
+    if (argc > 39)
+    {
+        if (argc < 48)
+        {
+            std::cerr << "Vigilance needs all 9 extra arguments (39-47); got "
+                << argc - 39 << std::endl;
+            exit(1);
+        }
+
+        vigilance_enabled = atoi(argv[39]) != 0;
+        init_v = atof(argv[40]);
+        mu_v = atof(argv[41]);
+        sdmu_v = atof(argv[42]);
+        init_vigilance_influx = atof(argv[43]);
+        mu_vigilance_influx = atof(argv[44]);
+        sdmu_vigilance_influx = atof(argv[45]);
+        mv = atof(argv[46]);
+        fecundity_power = atof(argv[47]);
+    }
+    
+    group_size = std::atoi(argv[48]);
+    p_mig = std::atof(argv[49]);
+
+    if (group_size <= 0 || Npop % group_size != 0)
+    {
+        std::cerr << "group_size must be positive and divide Npop exactly\n";
+        exit(1);
+    }
+
+    if (p_mig < 0.0 || p_mig > 1.0)
+    {
+        std::cerr << "p_mig must be between 0 and 1\n";
+        exit(1);
+    }
+
+    npatches = Npop / group_size;
 
     // equilibrium probabilities
     pr_envt_is_P = s_NP_2_P / (s_NP_2_P + s_P_2_NP);
@@ -230,12 +305,25 @@ void init_arguments(int argc, char *argv[])
 double g(double const h
         ,double const h1)
 {
-    if (h > h1)
+    // no feedback capacity (h1 <= 0): avoid 0/0 = NaN when h = h1 = 0
+    if (h1 <= 0.0 || h > h1)
     {
         return(0);
     }
 
     return(1.0 - h/h1);
+    }
+
+
+// Vigilance: expressed vigilance phenotype, bounded to [0,1]
+double effective_vigilance(Individual const &ind)
+{
+    if (!vigilance_enabled)
+    {
+        return(0.0);
+    }
+
+    return(std::clamp(0.5 * (ind.v[0] + ind.v[1]), 0.0, 1.0));
 }
 
 // mutation according to a continuum of alleles model
@@ -261,11 +349,14 @@ void write_parameters(std::ofstream &DataFile)
 		<< std::endl
 		<< "seed;" << seed << ";"<< std::endl
 		<< "Npop;" << Npop << ";"<< std::endl
+    << "group_size;" << group_size << ";" << std::endl
+    << "npatches;" << npatches << ";" << std::endl
+    << "p_mig;" << p_mig << ";" << std::endl
 		<< "mu_clearance;" << mu_clearance << ";"<< std::endl
 		<< "mu_stress_influx;" << mu_stress_influx << ";"<< std::endl
 		<< "mu_h1_S;" << mu_h1_S << ";"<< std::endl
 		<< "mu_h1_I;" << mu_h1_I << ";"<< std::endl
-        << "mu_influx;" << mu_influx << ";"<< std::endl
+    << "mu_influx;" << mu_influx << ";"<< std::endl
 		<< "mu_hstart;" << mu_hstart << ";"<< std::endl
 		<< "sP2NP_1;" << s_P_2_NP << ";"<< std::endl
 		<< "sNP2P_1;" << s_NP_2_P << ";"<< std::endl
@@ -273,13 +364,13 @@ void write_parameters(std::ofstream &DataFile)
 		<< "init_stress_influx;" << init_stress_influx << ";"<< std::endl
 		<< "init_h1_S;" << init_h1_S << ";"<< std::endl
 		<< "init_h1_I;" << init_h1_I << ";"<< std::endl
-        << "init_influx;" << init_influx << ";"<< std::endl
+    << "init_influx;" << init_influx << ";"<< std::endl
 		<< "init_hstart;" << init_hstart << ";"<< std::endl
-        << "tmax_stress_influx;" << tmax_stress_influx << ";" << std::endl
+    << "tmax_stress_influx;" << tmax_stress_influx << ";" << std::endl
 		<< "cue_P;" << cue_P << ";"<< std::endl
 		<< "cue_NP;" << cue_NP << ";"<< std::endl
-        << "autocorr;" << 1.0 - (s_P_2_NP + s_NP_2_P) << ";" << std::endl
-        << "risk;" << s_NP_2_P/(s_P_2_NP + s_NP_2_P) <<  ";" << std::endl
+    << "autocorr;" << 1.0 - (s_P_2_NP + s_NP_2_P) << ";" << std::endl
+    << "risk;" << s_NP_2_P/(s_P_2_NP + s_NP_2_P) <<  ";" << std::endl
 		<< "s0;" << s0 << ";"<< std::endl
 		<< "ad;" << ad << ";"<< std::endl
 		<< "aP;" << aP << ";"<< std::endl
@@ -290,10 +381,19 @@ void write_parameters(std::ofstream &DataFile)
 		<< "stress_influx_max;" << stress_influx_max << ";"<< std::endl
 		<< "min_clearance;" << min_clearance << ";"<< std::endl
 		<< "damage_clearance;" << damage_clearance << ";"<< std::endl
-        << "u;" << u << ";"<< std::endl
+    << "u;" << u << ";"<< std::endl
 		<< "p_att;" << p_att << ";"<< std::endl
-        << "NumGen;" << NumGen << ";"<< std::endl
-        << "base_name;" << base_name << ";"<< std::endl;
+    << "NumGen;" << NumGen << ";"<< std::endl
+    << "vigilance;" << vigilance_enabled << ";"<< std::endl
+    << "init_v;" << init_v << ";"<< std::endl
+    << "mu_v;" << mu_v << ";"<< std::endl
+    << "sdmu_v;" << sdmu_v << ";"<< std::endl
+    << "init_vigilance_influx;" << init_vigilance_influx << ";"<< std::endl
+    << "mu_vigilance_influx;" << mu_vigilance_influx << ";"<< std::endl
+    << "sdmu_vigilance_influx;" << sdmu_vigilance_influx << ";"<< std::endl
+    << "mv;" << mv << ";"<< std::endl
+    << "fecundity_power;" << fecundity_power << ";"<< std::endl
+    << "base_name;" << base_name << ";"<< std::endl;
 }
 
 
@@ -303,6 +403,8 @@ void init_population()
     // set counters to 0
     numP = 0;
     numNP = 0;
+    
+    bool group_envt_is_P = false;
 
 	// initialize the whole population
 	for (int i = 0; i < Npop; ++i)
@@ -318,6 +420,11 @@ void init_population()
             newInd.h1_I[allele_i] = init_h1_I;
             newInd.influx[allele_i] = init_influx;
             newInd.hstart[allele_i] = init_hstart;
+            // NB: init_v / 2.0 per allele mirrors social_stress exactly, which
+            // makes the starting expressed vigilance init_v / 2
+            newInd.v[allele_i] = vigilance_enabled ? init_v / 2.0 : 0.0;
+            newInd.vigilance_influx[allele_i] =
+                vigilance_enabled ? init_vigilance_influx : 0.0;
         }
 
         // initialize hormone level and damage
@@ -329,14 +436,18 @@ void init_population()
         newInd.damage = std::clamp(newInd.damage, 0.0, dmax);
 
         newInd.hx = 0;
+        newInd.V = 0.0;
 
-        // use equilibrium probability for P and NP
-        newInd.envt_is_P = uniform(rng_r) < pr_envt_is_P;
+        // Draw one predator environment for each group.
+        if (i % group_size == 0)
+        {
+            group_envt_is_P = uniform(rng_r) < pr_envt_is_P;
+        }
+        newInd.envt_is_P = group_envt_is_P;
 
         // make individuals alive and put in pop
         newInd.alive = true;
         pop[i] = newInd;
-
         newInd.time_since_last_stressor = tmax_stress_influx;
 
         if (newInd.envt_is_P)
@@ -357,7 +468,9 @@ void init_population()
 void create_offspring(
         Individual &mother,
         Individual &father,
-        Individual &kid)
+        Individual &kid,
+        bool replacement_envt_is_P,
+        double replacement_V)
 {
     // assume allele 0 is from maternal gamete and allele 1 from paternal
     // gamete; the gametes are formed using free recombination of parental loci
@@ -391,6 +504,20 @@ void create_offspring(
     kid.hstart[1] = pat_hstart;
 
     kid.time_since_last_stressor = tmax_stress_influx;
+    // Vigilance loci: inherited from free recombination
+    // Random numbers are only drawn when vigilance = TRUE
+    if (vigilance_enabled)
+    {
+        kid.v[0] = mother.v[random_allele(rng_r)];
+        kid.v[1] = father.v[random_allele(rng_r)];
+        kid.vigilance_influx[0] = mother.vigilance_influx[random_allele(rng_r)];
+        kid.vigilance_influx[1] = father.vigilance_influx[random_allele(rng_r)];
+    }
+    else
+    {
+        kid.v[0] = kid.v[1] = 0.0;
+        kid.vigilance_influx[0] = kid.vigilance_influx[1] = 0.0;
+    }
 
     // take into account mutation and note that allelic values are on logit
     // scale (and need not be clamped)
@@ -434,6 +561,22 @@ void create_offspring(
                 mu_hstart,
                 sdmu_hstart);
         kid.hstart[allele_i] = std::clamp(kid.hstart[allele_i], 0.0, 1.0);
+        
+        if (vigilance_enabled)
+        {
+            mutate(
+                    kid.v[allele_i],
+                    mu_v,
+                    sdmu_v);
+            kid.v[allele_i] = std::clamp(kid.v[allele_i], 0.0, 1.0);
+
+            mutate(
+                    kid.vigilance_influx[allele_i],
+                    mu_vigilance_influx,
+                    sdmu_vigilance_influx);
+            kid.vigilance_influx[allele_i] =
+                std::clamp(kid.vigilance_influx[allele_i], 0.0, zmax);
+        }
     }
 
     // set hormone level and damage
@@ -444,8 +587,9 @@ void create_offspring(
 
     kid.hx = 0;
 
-    // let kid start its life in "random" environment
-    kid.envt_is_P = uniform(rng_r) < pr_envt_is_P;
+    // Keep the offspring in its vacancy's group and environment.
+    kid.V = replacement_V;
+    kid.envt_is_P = replacement_envt_is_P;
 
     // set kid alive
     kid.alive = true;
@@ -462,26 +606,36 @@ void create_offspring(
 // switch between environments
 void environmental_switching()
 {
-    // just update envt_is_P field for each alive individual
-    for (int ind_i = 0; ind_i < Npop; ++ind_i)
+    for (int group_idx = 0; group_idx < npatches; ++group_idx)
     {
-        if (pop[ind_i].alive) { // all individuals ought to be alive here
-            if (pop[ind_i].envt_is_P) {
-                if (uniform(rng_r) < s_P_2_NP) { // switch
-                    pop[ind_i].envt_is_P = false;
-                    --numP;
-                    ++numNP;
-                } // else no change
-            } else {
-                if (uniform(rng_r) < s_NP_2_P) { // switch
-                    pop[ind_i].envt_is_P = true;
-                    ++numP;
-                    --numNP;
-                } // else no change
+        int group_start = group_idx * group_size;
+        bool group_envt_is_P = pop[group_start].envt_is_P;
+
+        if (group_envt_is_P)
+        {
+            if (uniform(rng_r) < s_P_2_NP)
+            {
+                group_envt_is_P = false;
+                numP -= group_size;
+                numNP += group_size;
             }
         }
+        else
+        {
+            if (uniform(rng_r) < s_NP_2_P)
+            {
+                group_envt_is_P = true;
+                numNP -= group_size;
+                numP += group_size;
+            }
+        }
+
+        for (int member = 0; member < group_size; ++member)
+        {
+            pop[group_start + member].envt_is_P = group_envt_is_P;
+        }
     }
-} //end void environmental_switching()
+} // end environmental_switching()
 
 
 // survival of individuals
@@ -501,6 +655,44 @@ void survive(std::ofstream &datafile)
     assert(numNP >= 0);
     assert(numP + numNP <= Npop);
 
+    // Calculate group vigilance and choose at most one attack target per group.
+    std::vector<bool> attacked(Npop, false);
+    std::uniform_int_distribution<int> choose_group_member(0, group_size - 1);
+
+    for (int group_idx = 0; group_idx < npatches; ++group_idx)
+    {
+        int group_start = group_idx * group_size;
+        bool group_envt_is_P = pop[group_start].envt_is_P;
+
+        double probability_none_vigilant = 1.0;
+
+        if (group_envt_is_P)
+        {
+            for (int member = 0; member < group_size; ++member)
+            {
+                double v = effective_vigilance(pop[group_start + member]);
+                probability_none_vigilant *= (1.0 - v);
+            }
+        }
+
+        double group_V = group_envt_is_P
+            ? 1.0 - probability_none_vigilant
+            : 0.0;
+
+        // Share the group value with every member.
+        for (int member = 0; member < group_size; ++member)
+        {
+            pop[group_start + member].V = group_V;
+        }
+
+        // Make one attack attempt for the group.
+        if (group_envt_is_P &&
+            uniform(rng_r) < p_att * (1.0 - group_V))
+        {
+            int target = group_start + choose_group_member(rng_r);
+            attacked[target] = true;
+        }
+    }
 
     // run through alive individuals in pop and implement per time step
     // predation and background mortality
@@ -526,7 +718,13 @@ void survive(std::ofstream &datafile)
                             pop[ind_i].influx[1]);
 
 
-            pop[ind_i].hormone = (1.0 - clearance)*pop[ind_i].hormone + influx;
+            // Vigilance: hormone influx driven by group vigilance. Uses the V
+            // stored at the PREVIOUS predator visit. Adds 0 when vigilance is off.
+            double vigilance_influx = 0.5 * (pop[ind_i].vigilance_influx[0] +
+                                             pop[ind_i].vigilance_influx[1]);
+
+            pop[ind_i].hormone = (1.0 - clearance)*pop[ind_i].hormone + influx
+                + vigilance_influx * pop[ind_i].V;
 
             double p_cue = pop[ind_i].envt_is_P ? cue_P : cue_NP;
 
@@ -537,35 +735,30 @@ void survive(std::ofstream &datafile)
             }
 
             pop[ind_i].hormone = std::clamp(pop[ind_i].hormone, 0.0, zmax);
+            
+            // Resolve an attack if this individual was selected for one.
+            if (attacked[ind_i])
+            {
+                pop[ind_i].time_since_last_stressor = 0;
 
-            // take into account possible predator attack
-            if (pop[ind_i].envt_is_P) { // attack only possible if P
-                if (uniform(rng_r) < p_att) { // predator attacks
+                double kill_prob =
+                    1.0 - pow(pop[ind_i].hormone / zmax, aP);
 
-                    pop[ind_i].time_since_last_stressor = 0;
+                if (uniform(rng_r) < kill_prob)
+                {
+                    pop[ind_i].alive = false;
+                    --num_alive;
+                    --numP;
+                    ++Nmort_stats[1];
 
-                    double kill_prob = 1.0 - pow(pop[ind_i].hormone/zmax, aP);
-
-                    if (uniform(rng_r) < kill_prob) {
-                        // individual is killed by predator
-                        pop[ind_i].alive = false;
-                        --num_alive;
-                        --numP;
-                        ++Nmort_stats[1];
-                        if (num_alive == 0)
-                        {
-                            std::cout << "extinct" << std::endl;
-                            write_parameters(datafile);
-                            exit(1);
-                        }
-                    } 
-//                    else {
-//                        // individual survives and gets hormone spike
-//                        pop[ind_i].hormone += stress_influx;
-//                        pop[ind_i].hormone = std::clamp(pop[ind_i].hormone, 0.0, zmax);
-//                    }
-                } // end if (uniform(rng_r) < p_att
-            } // end if (pop[ind_i].envt_is_P
+                    if (num_alive == 0)
+                    {
+                        std::cout << "extinct" << std::endl;
+                        write_parameters(datafile);
+                        exit(1);
+                    }
+                }
+            }
 
             if (pop[ind_i].time_since_last_stressor < tmax_stress_influx)
             {
@@ -584,7 +777,10 @@ void survive(std::ofstream &datafile)
 
         if (pop[ind_i].alive) {
             // now take into account background mortality
-            if (uniform(rng_r) < mort_background) {
+            // Vigilance: mortality cost of vigilance, m0 + mv * v
+            double v_expressed = effective_vigilance(pop[ind_i]);
+
+            if (uniform(rng_r) < mort_background + mv * v_expressed) {
                 pop[ind_i].alive = false;
                 --num_alive;
                 if (pop[ind_i].envt_is_P) {
@@ -610,6 +806,11 @@ void survive(std::ofstream &datafile)
                 pop[ind_i].damage = std::clamp(pop[ind_i].damage, 0.0, dmax);
                 // damage-dependent fecundity
                 fecundity[ind_i] = 1.0 - pow(pop[ind_i].damage/dmax,ad);
+                // vigilance: fecundity cost of vigilance, 1 - v^fecundity_power
+                if (vigilance_enabled)
+                {
+                    fecundity[ind_i] *= 1.0 - pow(v_expressed, fecundity_power);
+                }
                 fecundity_stats[pop[ind_i].envt_is_P] += fecundity[ind_i];
             }
         } else { // dead individual, no fecundity
@@ -625,22 +826,134 @@ void survive(std::ofstream &datafile)
 // fail-safe function to do reproduction
 void reproduce_check(std::ofstream &datafile)
 {
-    // run through population and replace all dead individuals with offspring;
-    // the parents for each offspring are randomly selected from the entire
-    // population (this is a bit unrealistic); to select random parents, we use
-    // a std::discrete_distribution<int> with fecundity vector as weights (note:
-    // fecundity is zero for dead individuals)
-    std::discrete_distribution<int> par_distr(fecundity.begin(), fecundity.end());
+    std::vector<double> group_fecundities(npatches, 0.0);
+    std::vector<double> group_alive_counts(npatches, 0.0);
+    double total_global_fecundity = 0.0;
+
+    // Calculate the total fecundity and number of living individuals per group.
+    for (int group_idx = 0; group_idx < npatches; ++group_idx)
+    {
+        int group_start = group_idx * group_size;
+
+        for (int member = 0; member < group_size; ++member)
+        {
+            int ind_idx = group_start + member;
+            group_fecundities[group_idx] += fecundity[ind_idx];
+
+            if (pop[ind_idx].alive)
+            {
+                group_alive_counts[group_idx] += 1.0;
+            }
+        }
+
+        total_global_fecundity += group_fecundities[group_idx];
+    }
+
+    // If fecundity is zero everywhere, use living individuals as equal-weight
+    // group-selection candidates.
+    std::vector<double> group_weights = group_fecundities;
+
+    if (total_global_fecundity == 0.0)
+    {
+        group_weights = group_alive_counts;
+    }
+
+    std::discrete_distribution<int> group_distribution(
+        group_weights.begin(),
+        group_weights.end()
+    );
+
+    // Sample a parent from one group, weighted by fecundity.
+    // If the living members of that group all have zero fecundity, sample
+    // uniformly from those living members.
+    auto sample_parent_from_group = [&](int source_group)
+    {
+        int group_start = source_group * group_size;
+        std::vector<double> parent_weights(group_size, 0.0);
+        double total_parent_fecundity = 0.0;
+
+        for (int member = 0; member < group_size; ++member)
+        {
+            int ind_idx = group_start + member;
+
+            if (pop[ind_idx].alive)
+            {
+                parent_weights[member] = fecundity[ind_idx];
+                total_parent_fecundity += fecundity[ind_idx];
+            }
+        }
+
+        if (total_parent_fecundity == 0.0)
+        {
+            for (int member = 0; member < group_size; ++member)
+            {
+                int ind_idx = group_start + member;
+
+                if (pop[ind_idx].alive)
+                {
+                    parent_weights[member] = 1.0;
+                }
+            }
+        }
+
+        std::discrete_distribution<int> parent_distribution(
+            parent_weights.begin(),
+            parent_weights.end()
+        );
+
+        return group_start + parent_distribution(rng_r);
+    };
+
+    // Replace each dead individual with an offspring. The vacancy stays in
+    // its original group.
     for (int ind_i = 0; ind_i < Npop; ++ind_i)
     {
-        if (!pop[ind_i].alive) { // replace this dead individual
-            int father = par_distr(rng_r);
-            int mother = par_distr(rng_r);
-            // create the offspring in the right position of pop
-            create_offspring(pop[mother], pop[father], pop[ind_i]);
+        if (!pop[ind_i].alive)
+        {
+            int local_group = ind_i / group_size;
+
+            double local_contribution =
+                (1.0 - p_mig) * group_fecundities[local_group];
+
+            double migrant_contribution =
+                p_mig * total_global_fecundity / npatches;
+
+            double total_contribution =
+                local_contribution + migrant_contribution;
+
+            int source_group = local_group;
+
+            if (total_contribution > 0.0)
+            {
+                double probability_global =
+                    migrant_contribution / total_contribution;
+
+                if (uniform(rng_r) < probability_global)
+                {
+                    source_group = group_distribution(rng_r);
+                }
+            }
+            else if (group_alive_counts[local_group] == 0.0)
+            {
+                source_group = group_distribution(rng_r);
+            }
+
+            int mother_idx = sample_parent_from_group(source_group);
+            int father_idx = sample_parent_from_group(source_group);
+
+            int vacancy_group_start = local_group * group_size;
+
+            create_offspring(
+                pop[mother_idx],
+                pop[father_idx],
+                pop[ind_i],
+                pop[vacancy_group_start].envt_is_P,
+                pop[vacancy_group_start].V
+            );
         }
     }
-    num_alive = Npop; // all should now be alive
+
+    num_alive = Npop;
     assert(numP + numNP == Npop);
 }
 
@@ -663,6 +976,13 @@ void write_data(std::ofstream &DataFile)
     double mean_damage = 0;
     double ss_damage = 0;
 
+    // Vigilance stats
+    double mean_v = 0;
+    double ss_v = 0;
+    double mean_vigilance_influx = 0;
+    double ss_vigilance_influx = 0;
+    double mean_V = 0;
+    
     double freq_P = (double) numP / (numP + numNP);
 
     for (int ind_i = 0; ind_i < Npop; ++ind_i)
@@ -707,6 +1027,18 @@ void write_data(std::ofstream &DataFile)
             double damage = pop[ind_i].damage;
             mean_damage += damage;
             ss_damage += damage * damage;
+            
+            // vigilance (expressed phenotype), vigilance influx, group V
+            double v_expr = effective_vigilance(pop[ind_i]);
+            mean_v += v_expr;
+            ss_v += v_expr * v_expr;
+
+            double vigilance_influx = 0.5*(pop[ind_i].vigilance_influx[0] +
+                                      pop[ind_i].vigilance_influx[1]);
+            mean_vigilance_influx += vigilance_influx;
+            ss_vigilance_influx += vigilance_influx * vigilance_influx;
+
+            mean_V += pop[ind_i].V;
         }
     }
     mean_clearance /= Npop;
@@ -716,6 +1048,10 @@ void write_data(std::ofstream &DataFile)
     mean_influx /= Npop;
     mean_hormone /= Npop;
     mean_damage /= Npop;
+    // vigilance
+    mean_v /= Npop;
+    mean_vigilance_influx /= Npop;
+    mean_V /= Npop;
 
     double sd_clearance = sqrt(ss_clearance / Npop - pow(mean_clearance,2.0));
     double sd_stress_influx = sqrt(ss_stress_influx / Npop -
@@ -727,6 +1063,10 @@ void write_data(std::ofstream &DataFile)
     double sd_influx = sqrt(ss_influx / Npop - pow(mean_influx,2.0));
     double sd_hormone = sqrt(ss_hormone / Npop - pow(mean_hormone,2.0));
     double sd_damage = sqrt(ss_damage / Npop - pow(mean_damage,2.0));
+    // max(0,.) guards against tiny negative values from rounding (which would give NaN)
+    double sd_v = sqrt(std::max(0.0, ss_v / Npop - pow(mean_v,2.0)));
+    double sd_vigilance_influx = sqrt(std::max(0.0,
+                ss_vigilance_influx / Npop - pow(mean_vigilance_influx,2.0)));
 
     DataFile << generation << ";"
         << freq_P << ";"
@@ -748,6 +1088,11 @@ void write_data(std::ofstream &DataFile)
         << (double)Nmort_stats[0]/numNP << ";"
         << (double)fecundity_stats[1] << ";"
         << (double)fecundity_stats[0] << ";"
+        << mean_v << ";" // vigilance outs
+        << sd_v << ";"
+        << mean_vigilance_influx << ";"
+        << sd_vigilance_influx << ";"
+        << mean_V << ";"
         << std::endl;
 }
 
@@ -774,6 +1119,11 @@ void write_data_headers(std::ofstream &DataFile)
         << "prop_dead_NP" << ";"
         << "mean_fecundity_P" << ";"
         << "mean_fecundity_NP" << ";"
+        << "mean_v" << ";"
+        << "sd_v" << ";"
+        << "mean_vigilance_influx" << ";"
+        << "sd_vigilance_influx" << ";"
+        << "mean_group_V" << ";"
         << std::endl;
 }
 
@@ -840,9 +1190,12 @@ void read_pop_from_file(std::string infilename)
     if (!infile) {
         std::cerr << "Could not open file " << infilename << '\n';
     } else {
-        // skip first line in file (contains headers)
-        char c = '\0';
-        while (c != '\n' && infile) infile.get(c);
+        // read the header line; files written by this version have four
+        // extra vigilance columns at the end, older files do not
+        std::string header_line;
+        std::getline(infile, header_line);
+        bool has_vigilance_cols =
+            header_line.find("vigilance_influx_1") != std::string::npos;
         // count individuals
         int ind_i = 0;
         Individual indi;
@@ -879,6 +1232,28 @@ void read_pop_from_file(std::string infilename)
             indi.envt_is_P = envtP > 0;
             infile >> alv;
             indi.alive = alv > 0;
+            if (has_vigilance_cols)
+            {
+                infile >> indi.v[0];
+                infile >> indi.v[1];
+                infile >> indi.vigilance_influx[0];
+                infile >> indi.vigilance_influx[1];
+            }
+            else
+            {
+                // old file: start vigilance loci from the initial values
+                indi.v[0] = indi.v[1] = init_v / 2.0;
+                indi.vigilance_influx[0] = indi.vigilance_influx[1] =
+                    init_vigilance_influx;
+            }
+
+            if (!vigilance_enabled)
+            {
+                indi.v[0] = indi.v[1] = 0.0;
+                indi.vigilance_influx[0] = indi.vigilance_influx[1] = 0.0;
+            }
+
+            indi.V = 0.0;
             pop[ind_i] = indi;
             ++ind_i;
         }
@@ -918,7 +1293,9 @@ void write_pop_to_file(std::ofstream &PopFile)
         << "hormone" << "\t"
         << "damage" << "\t"
         << "envt_is_P" << "\t"
-        << "alive" << "\n";
+        << "alive" << "\t"
+        << "v_1" << "\t" << "v_2" << "\t"
+        << "vigilance_influx_1" << "\t" << "vigilance_influx_2" << "\n";
     // then write population
     for (int ind_i = 0; ind_i < Npop; ++ind_i)
     {
@@ -955,7 +1332,11 @@ void write_pop_to_file(std::ofstream &PopFile)
                 << pop[ind_i].hormone << "\t"
                 << pop[ind_i].damage << "\t"
                 << pop[ind_i].envt_is_P << "\t"
-                << pop[ind_i].alive << "\n";
+                << pop[ind_i].alive << "\t"
+                << pop[ind_i].v[0] << "\t"
+                << pop[ind_i].v[1] << "\t"
+                << pop[ind_i].vigilance_influx[0] << "\t"
+                << pop[ind_i].vigilance_influx[1] << "\n";
     }
 }
 
